@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>사다리꼴 찾기 게임</title>
+  <style>
+    :root{
+      --bg:#0f172a; --panel:#111827; --card:#1f2937; --accent:#22c55e; --accent2:#60a5fa; --text:#e5e7eb; --muted:#9ca3af; --danger:#ef4444;
+    }
+    *{box-sizing:border-box}
+    body{margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Pretendard,Apple SD Gothic Neo,Noto Sans KR,sans-serif; background:radial-gradient(1200px 600px at 20% -20%, #1f2937 0%, #0f172a 60%); color:var(--text)}
+    .wrap{max-width:980px;margin:40px auto; padding:0 16px}
+    h1{font-size:28px; margin:0 0 6px}
+    .sub{color:var(--muted); margin-bottom:18px}
+    .controls{display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:16px}
+    button{border:0; padding:10px 14px; border-radius:12px; font-weight:700; background:var(--card); color:var(--text); cursor:pointer; box-shadow:0 6px 20px rgba(0,0,0,.25); transition:.2s}
+    button:hover{transform:translateY(-1px); filter:brightness(1.1)}
+    button.primary{background:linear-gradient(135deg, var(--accent2), var(--accent)); color:#0b1020}
+    button.danger{background:linear-gradient(135deg, #fb7185, #f97316); color:#1b0b0b}
+    .hud{display:flex; gap:16px; flex-wrap:wrap; align-items:center; color:var(--muted)}
+    .grid{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:12px}
+    .tile{background:var(--card); border-radius:16px; height:160px; position:relative; overflow:hidden; border:2px solid transparent}
+    .tile.selected{outline:3px solid var(--accent2); border-color:rgba(96,165,250,.5)}
+    .tile svg{width:100%; height:100%}
+    .tile .badge{position:absolute; top:8px; left:8px; font-size:12px; color:#0b1020; background:#a3e635; padding:2px 8px; border-radius:999px; display:none}
+    .toast{position:fixed; left:50%; top:20px; transform:translateX(-50%); padding:10px 14px; border-radius:12px; background:#0b0; color:#021; font-weight:800; display:none; box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    .toast.error{background:var(--danger); color:#fff}
+    .big{font-size:40px; margin:30px 0 10px; text-align:center}
+    .center{display:flex; align-items:center; justify-content:center; flex-direction:column}
+    .hidden{display:none}
+    .legend{font-size:13px; color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>사다리꼴 찾기</h1>
+    <div class="sub">배타적 정의 사용: <b>오직 한 쌍만</b> 평행한 사각형만 정답입니다. (평행사변형·직사각형·정사각형·마름모는 오답)</div>
+
+    <div class="controls">
+      <button id="startBtn" class="primary">시작</button>
+      <button id="submitBtn">제출</button>
+      <div class="hud">
+        <span>문제: <b id="qIdx">0</b> / 15</span>
+        <span>선택: <b id="selCnt">0</b>/2</span>
+        <span>경과: <b id="elapsed">0.00</b>초</span>
+      </div>
+    </div>
+
+    <div id="game" class="grid"></div>
+
+    <div id="result" class="center hidden">
+      <div class="big" id="finalTime"></div>
+      <button id="restartBtn" class="danger">다시 시작</button>
+      <div class="legend">힌트: 디바이스를 가로로 돌리면 더 크게 볼 수 있어요.</div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">정답입니다!</div>
+
+  <script>
+    const gameEl = document.getElementById('game');
+    const startBtn = document.getElementById('startBtn');
+    const submitBtn = document.getElementById('submitBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const qIdxEl = document.getElementById('qIdx');
+    const selCntEl = document.getElementById('selCnt');
+    const elapsedEl = document.getElementById('elapsed');
+    const resultWrap = document.getElementById('result');
+    const finalTimeEl = document.getElementById('finalTime');
+    const toast = document.getElementById('toast');
+
+    const TOTAL = 15;
+    let round = 0;
+    let selected = []; // store indices
+    let shapes = []; // {type:'trap'|'not', pts:[{x,y}*4]}
+    let startTime = null; let timerId = null;
+
+    function rand(a,b){return Math.random()*(b-a)+a}
+
+    function polygonToSVG(shape){
+      const pts = shape.pts;
+      const pad = 10; // inner padding
+      // normalize to 0..100 box
+      let minx=Math.min(...pts.map(p=>p.x)), maxx=Math.max(...pts.map(p=>p.x));
+      let miny=Math.min(...pts.map(p=>p.y)), maxy=Math.max(...pts.map(p=>p.y));
+      const w=maxx-minx, h=maxy-miny; const s = 100/Math.max(w,h);
+      const npts = pts.map(p=>({x:(p.x-minx)*s+pad, y:(p.y-miny)*s+pad}));
+      const poly = npts.map(p=>`${p.x},${p.y}`).join(' ');
+      const gid = `g${Math.floor(Math.random()*1e9)}`;
+
+      // helper: draw highlighted base lines for trapezoid
+      let baseExtras = '';
+      if(shape.type==='trap' && shape.baseIdx){
+        const [a0,a1] = shape.baseIdx.top; const [b0,b1] = shape.baseIdx.bottom;
+        const A0=npts[a0], A1=npts[a1], B0=npts[b0], B1=npts[b1];
+        baseExtras = `
+          <line x1="${A0.x}" y1="${A0.y}" x2="${A1.x}" y2="${A1.y}" stroke="#22c55e" stroke-width="6" opacity="0.5"/>
+          <line x1="${B0.x}" y1="${B0.y}" x2="${B1.x}" y2="${B1.y}" stroke="#22c55e" stroke-width="6" opacity="0.5"/>
+        `;
+      }
+
+      return `<svg viewBox="0 0 120 120" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <linearGradient id="${gid}" x1="0" x2="1" y1="0" y2="1">
+            <stop offset="0%" stop-color="#93c5fd"/>
+            <stop offset="100%" stop-color="#86efac"/>
+          </linearGradient>
+        </defs>
+        <rect x="0" y="0" width="120" height="120" fill="transparent"/>
+        ${baseExtras}
+        <polygon points="${poly}" fill="url(#${gid})" stroke="#0ea5e9" stroke-width="3"/>
+      </svg>`;
+    }
+
+    // === Generators tuned for clarity ===
+    // 1) Trapezoid with very clear single parallel pair: horizontal bases, different lengths, no rotation
+    function genExclusiveTrapezoidClear(){
+      const h = rand(1.6, 2.2);
+      const topLen = rand(1.0, 1.3);
+      const bottomLen = rand(2.2, 2.8); // clearly longer
+      const offset = rand(-0.4, 0.4);    // slight lateral shift of top
+      // vertices in clockwise order starting from top-left
+      const p0 = {x:offset, y:0};
+      const p1 = {x:offset+topLen, y:0};
+      const p2 = {x:bottomLen, y:h};
+      const p3 = {x:0, y:h};
+      // scale up to comfortable size
+      const k = rand(40,60);
+      const pts = [p0,p1,p2,p3].map(p=>({x:p.x*k, y:p.y*k}));
+      return {type:'trap', pts, baseIdx:{ top:[0,1], bottom:[3,2] }};
+    }
+
+    // 2) Shapes that are OBVIOUSLY not trapezoids
+    //    (either 0 parallel pairs, or 2 parallel pairs very clearly)
+
+    // Axis-aligned rectangle (two parallel pairs) — looks clearly not a single-pair case
+    function genRectangleClear(){
+      const w=rand(1.6,2.4), h=rand(1.2,2.0);
+      const pts=[{x:0,y:0},{x:w,y:0},{x:w,y:h},{x:0,y:h}].map(p=>({x:p.x*50,y:p.y*50}));
+      return {type:'not', pts};
+    }
+
+    // Strong slanted parallelogram (two parallel pairs) — obvious slant
+    function genParallelogramClear(){
+      const w=rand(1.6,2.4), h=rand(1.2,2.0), s=rand(0.7,1.2);
+      const pts=[{x:0,y:0},{x:w,y:0},{x:w+s,y:h},{x:s,y:h}].map(p=>({x:p.x*45,y:p.y*45}));
+      return {type:'not', pts};
+    }
+
+    // Kite (no parallel pairs) — symmetric top-bottom
+    function genKiteClear(){
+      const a=rand(0.9,1.2), b=rand(1.8,2.4);
+      const pts=[{x:0,y:0},{x:a,y:b/2},{x:0,y:b},{x:-a,y:b/2}].map(p=>({x:p.x*55,y:p.y*55}));
+      return {type:'not', pts};
+    }
+
+    // Generic no-parallel convex quad with very uneven slopes
+    function genNoParallelClear(){
+      const pts=[
+        {x:0, y:0},
+        {x:rand(1.6,2.2), y:rand(0.1,0.4)},
+        {x:rand(2.4,3.0), y:rand(1.8,2.4)},
+        {x:rand(-0.4,0.2), y:rand(1.2,2.0)}
+      ].map(p=>({x:p.x*40,y:p.y*40}));
+      return {type:'not', pts};
+    }
+
+    // Strong diamond rhombus (two parallel pairs), axis-aligned as a diamond
+    function genRhombusClear(){
+      const a=rand(1.4,1.9), b=rand(1.4,1.9);
+      const pts=[{x:0,y:-b},{x:a,y:0},{x:0,y:b},{x:-a,y:0}].map(p=>({x:p.x*45,y:(p.y+2)*45}));
+      return {type:'not', pts};
+    }
+
+    const notGens=[genRectangleClear, genParallelogramClear, genKiteClear, genNoParallelClear, genRhombusClear];
+
+    function newRound(){
+      selected = []; selCntEl.textContent='0';
+      shapes = [];
+      // exactly 2 very clear trapezoids
+      shapes.push(genExclusiveTrapezoidClear());
+      shapes.push(genExclusiveTrapezoidClear());
+      // 6 very clear non-trapezoids
+      for(let i=0;i<6;i++){
+        const fn = notGens[Math.floor(Math.random()*notGens.length)];
+        shapes.push(fn());
+      }
+      // shuffle
+      shapes = shapes.sort(()=>Math.random()-0.5);
+      renderGrid();
+      qIdxEl.textContent = round+1;
+    }
+
+    function renderGrid(){
+      gameEl.innerHTML='';
+      shapes.forEach((shape, idx)=>{
+        const tile=document.createElement('div'); tile.className='tile'; tile.dataset.idx=idx;
+        tile.innerHTML = polygonToSVG(shape) + '<div class="badge">정답</div>';
+        tile.addEventListener('click',()=>toggleSelect(idx, tile));
+        gameEl.appendChild(tile);
+      });
+      updateSelectionUI();
+    }
+
+    function toggleSelect(idx, tileEl){
+      const i = selected.indexOf(idx);
+      if(i>=0){ selected.splice(i,1); tileEl.classList.remove('selected'); }
+      else{
+        if(selected.length<2){ selected.push(idx); tileEl.classList.add('selected'); }
+        else{
+          const oldest = selected.shift();
+          document.querySelector(`.tile[data-idx="${oldest}"]`)?.classList.remove('selected');
+          selected.push(idx); tileEl.classList.add('selected');
+        }
+      }
+      updateSelectionUI();
+    }
+
+    function updateSelectionUI(){ selCntEl.textContent = selected.length; }
+
+    function showToast(ok){
+      toast.textContent = ok? '정답입니다!' : '오답입니다';
+      toast.classList.toggle('error', !ok);
+      toast.style.display='block';
+      setTimeout(()=>toast.style.display='none', 800);
+    }
+
+    function checkAnswer(){
+      if(selected.length!==2){ showToast(false); return; }
+      const ok = selected.every(i=>shapes[i].type==='trap');
+      showToast(ok);
+      setTimeout(()=>{
+        round++;
+        if(round<TOTAL){ newRound(); }
+        else{ finish(); }
+      }, 900);
+    }
+
+    function start(){
+      round=0; qIdxEl.textContent='0';
+      resultWrap.classList.add('hidden');
+      gameEl.classList.remove('hidden');
+      startTime = performance.now();
+      if(timerId) cancelAnimationFrame(timerId);
+      const tick=()=>{ if(startTime){ const t=(performance.now()-startTime)/1000; elapsedEl.textContent = t.toFixed(2); } timerId=requestAnimationFrame(tick); };
+      tick();
+      newRound();
+    }
+
+    function finish(){
+      if(timerId) cancelAnimationFrame(timerId);
+      const total = (performance.now()-startTime)/1000;
+      finalTimeEl.textContent = `총 ${total.toFixed(2)}초`;
+      gameEl.classList.add('hidden');
+      resultWrap.classList.remove('hidden');
+    }
+
+    startBtn.addEventListener('click', start);
+    submitBtn.addEventListener('click', checkAnswer);
+    restartBtn?.addEventListener('click', start);
+  </script>
+</body>
+</html>
